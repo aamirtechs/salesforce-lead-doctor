@@ -1186,6 +1186,34 @@ def cleanup_candidates(rows, findings):
     return [picked[k] for k in sorted(picked)]
 
 
+def summarize_owners(rows, findings, candidates, opts):
+    """Count each exported cleanup candidate under its selected row."""
+    stale = {f.row for f in findings if f.code == "stale_open_lead"}
+    new = {f.row for f in findings if f.code == "never_contacted_new"}
+    cleanup = {c["row"] for c in candidates}
+    has_email = opts.get("has_email_column", True)
+    has_phone = (opts.get("has_phone_column", True)
+                 or opts.get("has_mobile_column", True))
+    owners = {}
+    for row in rows:
+        name = (row.get("owner") or "").strip() or "(unowned)"
+        counts = owners.setdefault(name, {
+            "leads": 0, "open": 0, "stale": 0, "never_contacted_new": 0,
+            "missing_email": 0, "missing_phone": 0, "cleanup_candidates": 0,
+        })
+        counts["leads"] += 1
+        counts["open"] += row["_status"] in OPEN_STATUSES
+        counts["stale"] += row["_row"] in stale
+        counts["never_contacted_new"] += row["_row"] in new
+        counts["cleanup_candidates"] += row["_row"] in cleanup
+        if has_email and not (row.get("email") or "").strip():
+            counts["missing_email"] += 1
+        if has_phone:
+            if not any((row.get(k) or "").strip() for k in ("phone", "mobile")):
+                counts["missing_phone"] += 1
+    return owners
+
+
 def summarize(rows, findings, opts=None):
     opts = dict(opts or {})
     errors = [f for f in findings if f.severity == "error"]
@@ -1266,7 +1294,7 @@ def summarize(rows, findings, opts=None):
                       or "(blank)" for r in rows)
     domains = Counter(split_email(r.get("email"))[1]
                       or "(none)" for r in rows)
-    return {
+    summary = {
         "leads": len(rows),
         "errors": len(errors), "warnings": len(warnings),
         "health_score": health,
@@ -1310,6 +1338,9 @@ def summarize(rows, findings, opts=None):
         "top_domains": dict(domains.most_common(5)),
         "findings_by_code": dict(by_code.most_common()),
     }
+    if opts.get("has_owner_column", any("owner" in r for r in rows)):
+        summary["by_owner"] = summarize_owners(rows, findings, candidates, opts)
+    return summary
 
 
 def render_text(summary, findings, opts):
@@ -1364,6 +1395,14 @@ def render_text(summary, findings, opts):
                     is not None else ""))
     lines.append("Converted leads are never cleanup "
                  "candidates, however stale the record.")
+    if summary.get("by_owner"):
+        lines.extend(["", "By owner:"])
+        for owner, counts in summary["by_owner"].items():
+            lines.append("  %s: " % owner + (
+                "leads %(leads)d, open %(open)d, stale %(stale)d, "
+                "never-contacted New %(never_contacted_new)d, "
+                "missing email %(missing_email)d, missing phone %(missing_phone)d, "
+                "cleanup candidates %(cleanup_candidates)d" % counts))
     for title, key in (("By status:", "by_status"),
                        ("By rating:", "by_rating"),
                        ("By lead source:", "by_source"),

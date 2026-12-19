@@ -732,6 +732,33 @@ class TestCleanupAndSummary(unittest.TestCase):
         self.assertEqual(len(candidates), 1)
         self.assertEqual(candidates[0]["email"], "")
 
+    def test_owner_breakdown(self):
+        rows = [make_row(owner="Ada", last_activity="2026-01-01"),
+                make_row(owner="Ada", email=""),
+                make_row(owner="Ben", status="New", last_activity="", phone=""),
+                make_row(owner="", phone="", mobile="+1 303 555 7654")]
+        opts = {"as_of": date(2026, 12, 17)}
+        findings = doctor.audit(rows, opts)
+        summary = doctor.summarize(rows, findings, opts)
+        self.assertEqual(summary["by_owner"], {
+            "Ada": {"leads": 2, "open": 2, "stale": 1, "never_contacted_new": 0,
+                    "missing_email": 1, "missing_phone": 0, "cleanup_candidates": 1},
+            "Ben": {"leads": 1, "open": 1, "stale": 0, "never_contacted_new": 1,
+                    "missing_email": 0, "missing_phone": 1, "cleanup_candidates": 1},
+            "(unowned)": {"leads": 1, "open": 1, "stale": 0, "never_contacted_new": 0,
+                          "missing_email": 0, "missing_phone": 0, "cleanup_candidates": 0},
+        })
+        self.assertIn("Ada: leads 2, open 2, stale 1",
+                      doctor.render_text(summary, findings, dict(opts, verbose=True)))
+
+    def test_no_owner_column_omits_breakdown(self):
+        rows = [make_row()]
+        opts = {"as_of": date(2026, 12, 17), "has_owner_column": False}
+        findings = doctor.audit(rows, opts)
+        summary = doctor.summarize(rows, findings, opts)
+        self.assertNotIn("by_owner", summary)
+        self.assertNotIn("By owner:", doctor.render_text(summary, findings, dict(opts, verbose=True)))
+
     def test_health_score_formula(self):
         rows = [make_row(email="nope"), make_row()]
         findings = doctor.audit(

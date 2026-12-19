@@ -132,6 +132,10 @@ Cleanup candidates: 8
 Estimated mailable after cleaning: 12 (29.4 percent lower)
 Converted leads are never cleanup candidates, however stale the record.
 
+By owner:
+  005000000000001: leads 27, open 21, stale 1, never-contacted New 1, missing email 2, missing phone 1, cleanup candidates 8
+  (unowned): leads 1, open 1, stale 0, never-contacted New 0, missing email 0, missing phone 1, cleanup candidates 0
+
 By status:
   Working - Contacted: 18
   Closed - Converted: 3
@@ -418,3 +422,12 @@ README cannot drift silently.
 ## License
 
 MIT. Copyright (c) 2026 Amir Hussain.
+
+
+## Reviewing leads by owner
+
+Exports with an owner column include a **By owner** section and a
+`by_owner` object in the JSON summary. Blank owners appear under
+`(unowned)`. A mobile number counts as a phone. Cleanup counts follow
+the deduplicated cleanup export, so a shared email counts once under
+the owner of the selected row. Omit the owner column to omit this section.
