@@ -1427,6 +1427,101 @@ def render_cleanup_csv(candidates):
     return buf.getvalue()
 
 
+DIFF_FIELDS = ("owner", "status", "rating", "is_converted")
+
+
+def diff_leads(old_rows, new_rows, fields=DIFF_FIELDS):
+    """Compare unique IDs first, then emails when an ID is missing.
+
+    Ambiguous identities are rejected rather than silently merging leads.
+    Email matching preserves plus tags and folds case only.
+    """
+    def identity(row):
+        return (row.get("lead_id", "").strip(),
+                row.get("email", "").strip().casefold())
+
+    def indexes(rows, label):
+        ids, emails = {}, {}
+        for index, row in enumerate(rows):
+            lead_id, email = identity(row)
+            if lead_id:
+                if lead_id in ids:
+                    raise UsageError("duplicate Id in %s: %s"
+                                     % (label, lead_id))
+                ids[lead_id] = index
+            if email:
+                emails.setdefault(email, []).append(index)
+            if not lead_id and not email:
+                raise UsageError("missing Id and Email in %s at row %s"
+                                 % (label, row.get("_row", index + 2)))
+        return ids, emails
+
+    old_ids, old_emails = indexes(old_rows, "old export")
+    new_ids, new_emails = indexes(new_rows, "new export")
+    pairs = {}
+    used_old = set()
+    for lead_id, new_index in new_ids.items():
+        if lead_id in old_ids:
+            old_index = old_ids[lead_id]
+            pairs[new_index] = old_index
+            used_old.add(old_index)
+    for email, new_indexes in new_emails.items():
+        remaining_new = [i for i in new_indexes if i not in pairs]
+        remaining_old = [i for i in old_emails.get(email, [])
+                         if i not in used_old]
+        if not remaining_new or not remaining_old:
+            continue
+        if all(identity(new_rows[n])[0] for n in remaining_new) and \
+                all(identity(old_rows[o])[0] for o in remaining_old):
+            continue
+        if len(remaining_new) != 1 or len(remaining_old) != 1:
+            raise UsageError("ambiguous email in diff: %s" % email)
+        n, o = remaining_new[0], remaining_old[0]
+        pairs[n] = o
+        used_old.add(o)
+
+    def label(row):
+        return identity(row)[0] or identity(row)[1]
+
+    def comparable(field, value):
+        if field == "is_converted":
+            parsed = parse_bool(value)
+            if parsed is not None:
+                return parsed
+        return value.strip()
+
+    added = [label(row) for i, row in enumerate(new_rows)
+             if i not in pairs]
+    removed = [label(row) for i, row in enumerate(old_rows)
+               if i not in used_old]
+    changed = []
+    for n, o in sorted(pairs.items()):
+        before, after = old_rows[o], new_rows[n]
+        changes = {}
+        for field in fields:
+            old_value, new_value = before.get(field, ""), after.get(field, "")
+            if comparable(field, old_value) != comparable(field, new_value):
+                changes[field] = {"old": old_value.strip(),
+                                  "new": new_value.strip()}
+        if changes:
+            changed.append({"lead": label(after), "fields": changes})
+    return {"added": added, "removed": removed, "changed": changed}
+
+
+def render_diff(diff):
+    lines = ["", "Changes since previous export:"]
+    for kind in ("added", "removed"):
+        lines.append("%s: %d" % (kind.title(), len(diff[kind])))
+        lines.extend("  %s" % lead for lead in diff[kind])
+    lines.append("Changed: %d" % len(diff["changed"]))
+    for change in diff["changed"]:
+        lines.append("  %s" % change["lead"])
+        for field, values in change["fields"].items():
+            lines.append("    %s: %s -> %s"
+                         % (field, values["old"], values["new"]))
+    return "\n".join(lines) + "\n"
+
+
 def load_rows(path):
     try:
         with open(path, newline="", encoding="utf-8-sig") as fh:
@@ -1514,6 +1609,8 @@ def build_parser():
                    default="text")
     p.add_argument("--json", action="store_true",
                    help="shortcut for --format json")
+    p.add_argument("--diff", metavar="OLD.csv",
+                   help="compare the new export with an older export")
     p.add_argument("--check", action="store_true",
                    help="CI gate: exit 1 when any error is found")
     p.add_argument("--strict", action="store_true",
@@ -1561,12 +1658,24 @@ def main(argv=None):
     parser = build_parser()
     args = parser.parse_args(argv)
     fmt = "json" if args.json else args.format
+    if args.diff and fmt == "csv":
+        parser.error("--diff supports text and JSON reports")
     try:
         rows, header, col_for, header_for = load_rows(
             args.csv_file)
     except UsageError as exc:
         print("error: %s" % exc, file=sys.stderr)
         return 2
+    diff = None
+    if args.diff:
+        try:
+            old_rows, _, old_columns, _ = load_rows(args.diff)
+            fields = [field for field in DIFF_FIELDS
+                      if field in old_columns and field in col_for]
+            diff = diff_leads(old_rows, rows, fields)
+        except UsageError as exc:
+            print("error: %s" % exc, file=sys.stderr)
+            return 2
     opts = {
         "verbose": args.verbose,
         "max_examples": max(args.max_examples, 0),
@@ -1591,15 +1700,18 @@ def main(argv=None):
                   file=sys.stderr)
             return 2
     if fmt == "json":
-        report = json.dumps(
-            {"tool": "salesforce-lead-doctor",
-             "version": VERSION, "summary": summary,
-             "findings": [f.as_dict() for f in findings]},
-            indent=2) + "\n"
+        payload = {"tool": "salesforce-lead-doctor",
+                   "version": VERSION, "summary": summary,
+                   "findings": [f.as_dict() for f in findings]}
+        if diff is not None:
+            payload["diff"] = diff
+        report = json.dumps(payload, indent=2) + "\n"
     elif fmt == "csv":
         report = render_csv(findings)
     else:
         report = render_text(summary, findings, opts)
+        if diff is not None:
+            report += render_diff(diff)
     if args.out:
         try:
             with open(args.out, "w", encoding="utf-8") as fh:
