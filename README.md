@@ -88,6 +88,25 @@ python3 salesforce_lead_doctor.py export.csv --format csv --out findings.csv
 python3 salesforce_lead_doctor.py export.csv --json
 ```
 
+### Compare two exports
+
+```bash
+python3 salesforce_lead_doctor.py current.csv --diff previous.csv
+python3 salesforce_lead_doctor.py current.csv --diff previous.csv --json
+```
+
+The current file is still audited normally. Text reports include added,
+removed and changed leads. JSON includes a `diff` object with `added`,
+`removed` and `changed` lists. Changed entries contain the lead identifier
+and old/new values for owner, status, rating and conversion flag when
+those columns exist in both files. Exit status continues to reflect audit
+findings. CSV reports do not support `--diff`.
+
+Matching uses the Salesforce Id first. If an Id is missing, matching uses
+the trimmed, case-insensitive email address. Different nonempty IDs are
+never merged by email. Duplicate IDs, ambiguous fallback matches and rows
+with neither an Id nor an email produce an error with exit code 2.
+
 | Flag | Default | Meaning |
 | --- | --- | --- |
 | `csv_file` | required | Salesforce Leads CSV path |

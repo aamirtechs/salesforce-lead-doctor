@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+* Add `--diff OLD.csv` to compare lead exports in text and JSON reports.
+
 ## 1.0.0 - 2026-12-18
 
 Initial release.
